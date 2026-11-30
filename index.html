@@ -493,7 +493,7 @@
         <div class="optrow">
           <label for="n_goalincome">或期末想要每月收益</label>
           <input type="number" id="n_goalincome" inputmode="numeric" min="0" step="100" placeholder="如 10000" enterkeyhint="done">
-          <span class="unit">元/月（按净月收益率估算，不代表固定可取金额）</span>
+          <span class="unit">元/月（按投资期满时的市值 × 净月收益率估算，不代表固定可取金额）</span>
           <input type="checkbox" id="k_goalreal">
           <label for="k_goalreal">目标按今天的购买力</label>
         </div>
@@ -1142,7 +1142,7 @@
     renderStageRows(); render(); saveState();
   });
 
-  function compute(monOv) {   // monOv:临时换一个「每月定投」来试算(目标反推用),不传就读输入框
+  function compute(monOv, trackMonths) {   // monOv:临时换一个「每月定投」来试算(目标反推用),不传就读输入框
     var lump = readVal("lump"), mon = monOv != null ? monOv : readVal("mon"),
         yrs  = Math.round(readVal("yrs")),
         stop0 = Math.round(readVal("stop")),      // 0 = 一直投到最后
@@ -1204,6 +1204,7 @@
     var startAbs = absIndexOf(SIMPLE.start.value);
     pts.push({ y: 0, prin: prin, val: bal, bank: bbal, cont: cbal,
                inYear: lump, drawn: 0, outYear: 0 });
+    var monthlyValues = trackMonths ? [bal] : null;
 
     for (var y = 1; y <= yrs; y++) {
       var paid = 0, took = 0;
@@ -1219,6 +1220,7 @@
           drawn += take; took += take;
           if (bal <= 0 && !depleteM) depleteM = mi + 1;   // 记录耗尽的月份
         }
+        if (monthlyValues) monthlyValues.push(bal);
         var cpay = contAt(mi);
         cbal = cbal * (1 + r) + cpay; cprin += cpay;
         mi++;
@@ -1230,7 +1232,7 @@
     // 停投时点的市值决定了「每月能取多少而本金不减」。
     // 注意要用真实月利率 r，不能用 net/12——后者高估月收益（11% 年化下每月差 500 元）
     var atStop = stop > 0 && stop <= yrs ? pts[stop].val : 0;
-    return { pts: pts, yrs: yrs, net: net, mrate: r, lump: lump, mon: mon,
+    return { pts: pts, monthlyValues: monthlyValues, yrs: yrs, net: net, mrate: r, lump: lump, mon: mon,
              stop: stop, spend: spend, contPrin: cprin, drawn: drawn,
              depleteM: depleteM, sustain: atStop * r,
              payAt: payAt, startAbs: startAbs, infl: infl,
@@ -1629,17 +1631,20 @@
   }
 
   /* ---------------- 目标反推 ---------------- */
+  function goalEndValue(mon) {
+    var pts = compute(mon).pts;
+    return pts[pts.length - 1].val;
+  }
   // 期末市值随「每月定投」只增不减,但不是处处成正比:设了停投后支出、投得太少时账户会在途中被取空,
   // 期末一直是 0,过了某个金额才开始往上走。所以不按比例推,直接二分找「够到目标的最小金额」(整数元)。
   // 返回 0 = 不用再投也够;null = 加到再多也够不到(每月定投对结果不起作用)。
   function solveMon(goal) {
-    var end = function (m) { var p = compute(m).pts; return p[p.length - 1].val; };
-    if (end(0) >= goal) return 0;
-    var lo = 0, hi = 1000;                       // 始终保持 end(lo) < goal <= end(hi)
-    while (end(hi) < goal) { lo = hi; hi *= 2; if (hi > 1e9) return null; }
+    if (goalEndValue(0) >= goal) return 0;
+    var lo = 0, hi = 1000;                       // 始终保持 goalEndValue(lo) < goal <= goalEndValue(hi)
+    while (goalEndValue(hi) < goal) { lo = hi; hi *= 2; if (hi > 1e9) return null; }
     while (hi - lo > 1) {
       var mid = Math.floor((lo + hi) / 2);
-      if (end(mid) >= goal) hi = mid; else lo = mid;
+      if (goalEndValue(mid) >= goal) hi = mid; else lo = mid;
     }
     return hi;
   }
@@ -1647,13 +1652,13 @@
   var goalBaseText = "";
   function drawGoal(d) {
     var income = parseFloat(SIMPLE.goalIncome.value) || 0;
-    var goal = income > 0 ? 0 : parseFloat(SIMPLE.goal.value) * 1e4, realTxt = "";
+    var monthlyTarget = income;
+    var goal = income > 0 ? 0 : parseFloat(SIMPLE.goal.value) * 1e4, realTxt = "", monthlyRate = d.mrate;
     if (income > 0) {
       if (SIMPLE.goalReal.checked && d.infl > 0) {
         income *= Math.pow(1 + d.infl, d.yrs);
         realTxt = "按今天购买力折算，届时月收益目标 " + yuan(income) + "；";
       }
-      var monthlyRate = Math.pow(1 + d.net, 1 / 12) - 1;
       goal = monthlyRate > 0 ? income / monthlyRate : 0;
       realTxt += "月收益目标 " + yuan(income) + "，按净月化 " + (monthlyRate * 100).toFixed(3) + "% 需期末市值 " + yuan(goal) + "；";
     }
@@ -1669,9 +1674,13 @@
       goalOut.textContent = "→ 净月收益率需大于 0 才能反推";
     } else if (goal > 0) {
       var m = solveMon(goal);
+      var monthlyValues = income > 0 && m != null && m <= parseFloat(el.mon.n.max) ? compute(m, true).monthlyValues : null;
       if (m === 0) {
         goalMon = 0;
-        goalBaseText = "→ 现有本金（加分段投入）已经够，每月定投可设为 0";
+        var endValue = monthlyValues ? monthlyValues[monthlyValues.length - 1] : goalEndValue(0);
+        goalBaseText = "→ 每月定投可设为 0 元。预计 " + d.yrs + " 年后市值约 " + yuan(endValue) +
+          (income > 0 ? "，届时按净月化 " + (monthlyRate * 100).toFixed(3) + "% 估算收益约 " + yuan(endValue * monthlyRate) +
+            "/月（目标 " + yuan(income) + "/月）" : "（期末目标 " + yuan(goal) + "）");
       }
       else if (m == null) goalBaseText = "→ 分段定投已覆盖全部年份，「每月定投」不起作用，请改分段金额";
       else {
@@ -1681,6 +1690,23 @@
           (d.growthOn ? "，此为第 1 年金额，之后逐年 +" + (d.growth * 100).toFixed(1) + "%" : "") +
           (d.stop > 0 && d.stop < d.yrs ? "，第 " + d.stop + " 年停投" +
             (d.spend > 0 ? "、取用首月取 " + yuan(d.spendAt(d.stop * 12)) + (d.spendInfl ? "，以后随通胀上调" : "") : "") : "") + "）";
+      }
+      if (monthlyValues) {
+        var inflation = SIMPLE.goalReal.checked ? d.infl : 0;
+        var firstMonth = monthlyValues.findIndex(function (value, month) {
+          return value >= monthlyTarget * Math.pow(1 + inflation, month / 12) / monthlyRate;
+        });
+        var timing = "";
+        if (firstMonth === 0) timing = "按初始本金估算，月收益已达到目标";
+        else if (firstMonth > 0) {
+          var years = Math.floor(firstMonth / 12), months = firstMonth % 12;
+          var elapsed = (years ? years + " 年" : "") + (years && months ? " " : "") + (months ? months + " 个月" : "");
+          timing = "按此定投方案，预计投资满 " + elapsed + " 时，月收益首次达到目标";
+        }
+        if (timing) {
+          if (inflation > 0) timing += "（已考虑通胀）";
+          goalBaseText = "→ " + timing + "。" + goalBaseText.slice(2);
+        }
       }
       goalOut.textContent = goalBaseText;
     } else {
