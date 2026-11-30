@@ -1669,7 +1669,10 @@
       goalOut.textContent = "→ 净月收益率需大于 0 才能反推";
     } else if (goal > 0) {
       var m = solveMon(goal);
-      if (m === 0) goalBaseText = "→ 现有本金（加分段投入）已经够，不用再每月定投";
+      if (m === 0) {
+        goalMon = 0;
+        goalBaseText = "→ 现有本金（加分段投入）已经够，每月定投可设为 0";
+      }
       else if (m == null) goalBaseText = "→ 分段定投已覆盖全部年份，「每月定投」不起作用，请改分段金额";
       else {
         goalMon = m;
