@@ -484,16 +484,21 @@
           <span class="unit">—— 勾上后，「停投后每月支出」按今天的购买力理解：第 N 年每月实际取 支出 ×（1＋通胀率）^(N−1)</span>
         </div>
 
-        <!-- 目标反推：给定期末目标，算每月要投多少（逻辑见 drawGoal；点击按钮或回车再回填） -->
+        <!-- 目标反推：给定期末市值或月收益目标，算每月要投多少 -->
         <div class="optrow">
-          <label for="n_goal">目标反推：期末想要</label>
+          <label for="n_goal">目标反推：期末市值</label>
           <input type="number" id="n_goal" inputmode="decimal" min="0" step="10" placeholder="如 200" enterkeyhint="done">
           <span class="unit">万元</span>
-          <input type="checkbox" id="k_goalreal">
-          <label for="k_goalreal">按今天的购买力</label>
-          <span id="goalout" aria-live="polite"></span>
-          <button class="btn hidden" id="b_goal" type="button">填入「每月定投」</button>
         </div>
+        <div class="optrow">
+          <label for="n_goalincome">或期末想要每月收益</label>
+          <input type="number" id="n_goalincome" inputmode="numeric" min="0" step="100" placeholder="如 10000" enterkeyhint="done">
+          <span class="unit">元/月（按净月收益率估算，不代表固定可取金额）</span>
+          <input type="checkbox" id="k_goalreal">
+          <label for="k_goalreal">目标按今天的购买力</label>
+        </div>
+        <div class="optrow"><span id="goalout" aria-live="polite"></span>
+          <button class="btn hidden" id="b_goal" type="button">填入「每月定投」</button></div>
         <p class="note" id="goalhist"></p>
 
         <!-- 分段定投：某年起改每月投入额（金额填 0 = 该年起停投） -->
@@ -836,6 +841,7 @@
     growthOn: document.getElementById("k_growth"),
     save: document.getElementById("k_save"),
     goal: document.getElementById("n_goal"),
+    goalIncome: document.getElementById("n_goalincome"),
     goalReal: document.getElementById("k_goalreal"),
     btidx: document.getElementById("s_btidx"),
     btwin: document.getElementById("s_btwin"),
@@ -1014,7 +1020,7 @@
      一键填入一套典型方案。只动「投多少、投多久、怎么取」这几项,标的、收益率、费率、回测选项保持原样;
      点之前先把当前输入存一份,「撤销」可以原样恢复。 */
   var PRESET_BASE = { f: { stop: 0, spend: 0 },
-                      s: { growthOn: false, goal: "", goalReal: false, spendInfl: false } };
+                      s: { growthOn: false, goal: "", goalIncome: "", goalReal: false, spendInfl: false } };
   var PRESETS = {
     salary: { f: { lump: 0, mon: 3000, yrs: 10 } },
     raise:  { f: { lump: 0, mon: 3000, yrs: 20 }, s: { growthOn: true, growth: 5 } },
@@ -1583,7 +1589,8 @@
       advTags.push("第 " + d.stop + " 年停投" + (d.spend > 0 ? "·月取 " + yuan(d.spend) : ""));
     }
     if (d.growthOn && d.growth > 0) advTags.push("年增 +" + (d.growth * 100).toFixed(1) + "%");
-    if (parseFloat(SIMPLE.goal.value) > 0) advTags.push("目标 " + parseFloat(SIMPLE.goal.value) + " 万");
+    if (parseFloat(SIMPLE.goalIncome.value) > 0) advTags.push("月收益目标 " + yuan(parseFloat(SIMPLE.goalIncome.value)));
+    else if (parseFloat(SIMPLE.goal.value) > 0) advTags.push("目标 " + parseFloat(SIMPLE.goal.value) + " 万");
     if (stages.length > 0) advTags.push(stages.length + " 段定投");
     var advSumEl = document.getElementById("adv_summary");
     if (advSumEl) {
@@ -1639,15 +1646,28 @@
   var goalAmt = 0, goalMon = null, goalOut = document.getElementById("goalout"), goalBtn = document.getElementById("b_goal");
   var goalBaseText = "";
   function drawGoal(d) {
-    var goal = parseFloat(SIMPLE.goal.value) * 1e4, realTxt = "";
+    var income = parseFloat(SIMPLE.goalIncome.value) || 0;
+    var goal = income > 0 ? 0 : parseFloat(SIMPLE.goal.value) * 1e4, realTxt = "";
+    if (income > 0) {
+      if (SIMPLE.goalReal.checked && d.infl > 0) {
+        income *= Math.pow(1 + d.infl, d.yrs);
+        realTxt = "按今天购买力折算，届时月收益目标 " + yuan(income) + "；";
+      }
+      var monthlyRate = Math.pow(1 + d.net, 1 / 12) - 1;
+      goal = monthlyRate > 0 ? income / monthlyRate : 0;
+      realTxt += "月收益目标 " + yuan(income) + "，按净月化 " + (monthlyRate * 100).toFixed(3) + "% 需期末市值 " + yuan(goal) + "；";
+    }
     goalMon = null;
     // 「按今天的购买力」:目标先按通胀放大到期末那年的等值金额,再反推
-    if (goal > 0 && SIMPLE.goalReal.checked && d.infl > 0) {
+    if (income <= 0 && goal > 0 && SIMPLE.goalReal.checked && d.infl > 0) {
       goal *= Math.pow(1 + d.infl, d.yrs);
       realTxt = "按 " + (d.infl * 100).toFixed(1) + "% 通胀，届时需要 " + yuan(goal) + "；";
     }
     goalAmt = goal > 0 ? goal : 0;      // 回测那边按历史行情再反推一遍时用(见 solveHistMon)
-    if (goal > 0) {
+    if (income > 0 && goal <= 0) {
+      goalBaseText = "";
+      goalOut.textContent = "→ 净月收益率需大于 0 才能反推";
+    } else if (goal > 0) {
       var m = solveMon(goal);
       if (m === 0) goalBaseText = "→ 现有本金（加分段投入）已经够，不用再每月定投";
       else if (m == null) goalBaseText = "→ 分段定投已覆盖全部年份，「每月定投」不起作用，请改分段金额";
@@ -1662,7 +1682,7 @@
       goalOut.textContent = goalBaseText;
     } else {
       goalBaseText = "";
-      goalOut.textContent = "—— 填个目标，算出每月要投多少";
+      goalOut.textContent = "—— 填个期末市值或每月收益目标，算出每月要投多少";
     }
     goalBtn.classList.toggle("hidden", goalMon == null);
   }
@@ -1680,11 +1700,13 @@
   }
   goalBtn.addEventListener("click", function () { applyGoal(false); });
   // 填完目标按回车、点到别处（失焦）或切换「按今天的购买力」时，自动把算出的金额填进「每月定投」（可一键撤销）
-  SIMPLE.goal.addEventListener("change", function () { applyGoal(false); });
-  SIMPLE.goalReal.addEventListener("change", function () { applyGoal(false); });
-  SIMPLE.goal.addEventListener("keydown", function (e) {
-    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); applyGoal(false); }
+  [SIMPLE.goal, SIMPLE.goalIncome].forEach(function (input) {
+    input.addEventListener("change", function () { render(); applyGoal(false); });
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); render(); applyGoal(false); }
+    });
   });
+  SIMPLE.goalReal.addEventListener("change", function () { render(); applyGoal(false); });
 
   /* ---------------- 历史回测 ---------------- */
   // 数据三层优先级:浏览器实时(JSONP,东财月K,访问者网络决定成败)
